@@ -1,23 +1,38 @@
 {
   "pluginAlias": "YeelightBedsideBLE",
-  "pluginType": "accessory",
-  "singular": false,
+  "pluginType": "platform",
+  "singular": true,
   "headerDisplay": "Turn on the lamp and close the phone app. After restarting Homebridge, press the smaller Mode button once when the light pulses.",
   "schema": {
     "type": "object",
-    "required": ["name", "address"],
+    "required": ["lamps"],
     "properties": {
       "name": {
-        "title": "Name",
+        "title": "Platform name",
         "type": "string",
-        "default": "Bedside Lamp",
-        "minLength": 1
+        "default": "Yeelight Bedside BLE"
       },
-      "address": {
-        "title": "Bluetooth address",
-        "type": "string",
-        "pattern": "^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$",
-        "description": "Run bluetoothctl --timeout 15 scan le on the Homebridge host. Use the address next to XMCTD_."
+      "lamps": {
+        "title": "Lamps",
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["name", "address"],
+          "properties": {
+            "name": {
+              "title": "Name",
+              "type": "string",
+              "default": "Bedside Lamp",
+              "minLength": 1
+            },
+            "address": {
+              "title": "Bluetooth address",
+              "type": "string",
+              "pattern": "^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$",
+              "description": "Run bluetoothctl --timeout 15 scan le on the Homebridge host. Use the address next to XMCTD_."
+            }
+          }
+        }
       }
     }
   }

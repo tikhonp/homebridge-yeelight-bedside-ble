@@ -1,6 +1,6 @@
 {
   "name": "homebridge-yeelight-bedside-ble",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
   "displayName": "Yeelight Bedside BLE",
   "description": "Control the original Xiaomi Yeelight Bedside Lamp XMCTD01YL over Bluetooth on Linux",
@@ -10,7 +10,9 @@
     "url": "git+https://github.com/tikhonp/homebridge-yeelight-bedside-ble.git"
   },
   "homepage": "https://github.com/tikhonp/homebridge-yeelight-bedside-ble#readme",
-  "bugs": "https://github.com/tikhonp/homebridge-yeelight-bedside-ble/issues",
+  "bugs": {
+    "url": "https://github.com/tikhonp/homebridge-yeelight-bedside-ble/issues"
+  },
   "main": "index.js",
   "files": ["index.js", "bluez.js", "protocol.js", "config.schema.json"],
   "engines": {

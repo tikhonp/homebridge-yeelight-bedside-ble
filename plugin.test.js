@@ -33,8 +33,9 @@ test('power, zero brightness, and combined colors', () => {
 
 class Service {
   setCharacteristic() { return this }
-  getCharacteristic() {
-    return {
+  fields = {}
+  getCharacteristic(key) {
+    return this.fields[key] ??= {
       onGet(fn) { this.get = fn; return this },
       onSet(fn) { this.set = fn; return this },
       setProps() {},
@@ -54,29 +55,56 @@ class Link {
   close() { this.closed = true }
 }
 
-async function setup(t) {
+const randomAddress = () => randomBytes(6).toString('hex').match(/../g).join(':')
+
+async function setup(t, entries = [{ address: randomAddress() }], cached = [], directory) {
   t.mock.timers.enable({ apis: ['setTimeout'] })
-  const directory = mkdtempSync(join(tmpdir(), 'bedside-'))
+  if (!directory) {
+    directory = mkdtempSync(join(tmpdir(), 'bedside-'))
+    t.after(() => rmSync(directory, { recursive: true }))
+  }
   const api = new EventEmitter()
+  const added = [], removed = [], updated = [], errors = [], links = []
+  const { pluginAlias, pluginType } = require('./config.schema.json')
+  assert.equal(pluginType, 'platform')
   api.hap = {
-    Service: { Lightbulb: Service, AccessoryInformation: Service },
-    Characteristic: {}, HapStatusError: Error, HAPStatus: { SERVICE_COMMUNICATION_FAILURE: -70402 }
+    Service: { Lightbulb: 'light', AccessoryInformation: 'info' },
+    Characteristic: new Proxy({}, { get: (_, key) => key }),
+    uuid: { generate: key => key },
+    HapStatusError: Error, HAPStatus: { SERVICE_COMMUNICATION_FAILURE: -70402 }
   }
   api.user = { storagePath: () => directory }
-  const address = randomBytes(6).toString('hex').match(/../g).join(':')
-  let lamp
-  api.registerAccessory = (name, Accessory) => {
-    assert.equal(name, 'YeelightBedsideBLE')
-    lamp = new Accessory({ info() {}, warn() {} }, { address, name: 'Light' }, api, Link)
+  api.platformAccessory = class {
+    info = new Service()
+    constructor(name, uuid) { this.displayName = name; this.UUID = uuid }
+    updateDisplayName(name) { this.displayName = name }
+    getService(key) { return this[key] }
+    addService(key) { return this[key] = new Service() }
+  }
+  api.registerPlatformAccessories = (plugin, alias, list) => {
+    assert.equal(plugin, require('./package.json').name)
+    assert.equal(alias, pluginAlias)
+    added.push(...list)
+  }
+  api.updatePlatformAccessories = list => updated.push(...list)
+  api.unregisterPlatformAccessories = (_, alias, list) => removed.push(...list)
+  api.registerPlatform = (name, Platform) => {
+    assert.equal(name, pluginAlias)
+    const log = { info() {}, warn() {}, error(message) { errors.push(message) } }
+    const platform = new Platform(log, { lamps: entries }, api, class extends Link {
+      async open() { links.push(this) }
+    })
+    for (const accessory of cached) platform.configureAccessory(accessory)
   }
   register(api)
-  t.after(() => {
-    api.emit('shutdown')
-    rmSync(directory, { recursive: true })
-  })
+  t.after(() => api.emit('shutdown'))
   api.emit('didFinishLaunching')
   await settle()
-  return lamp
+  return {
+    api, directory, added, removed, updated, errors, links,
+    get link() { return links.at(-1) },
+    fields: (added[0] ?? updated[0])?.light.fields
+  }
 }
 
 test('pairing gates reads, disconnect invalidates state, reconnect reuses the ID', async t => {
@@ -134,21 +162,47 @@ test('pairing refusal does not send controls', async t => {
   assert.throws(lamp.fields.On.get, /-70402/)
 })
 
-test('bad settings skip this lamp without stopping Homebridge', () => {
-  const { pluginAlias, pluginType, schema } = require('./config.schema.json')
-  assert.equal(pluginType, 'accessory')
-  assert.ok(new RegExp(schema.properties.address.pattern).test(Array(6).fill('aB').join(':')))
-  register({
-    registerAccessory(name, Accessory) {
-      assert.equal(name, pluginAlias)
-      const errors = []
-      for (const address of [undefined, 123, 'invalid']) {
-        const lamp = new Accessory({ error: message => errors.push(message) }, { address })
-        assert.deepEqual(lamp.getServices(), [])
-      }
-      assert.equal(errors.length, 3)
-    }
-  })
+test('bad settings skip this lamp without stopping Homebridge', async t => {
+  const { schema } = require('./config.schema.json')
+  const pattern = schema.properties.lamps.items.properties.address.pattern
+  assert.ok(new RegExp(pattern).test(randomAddress()))
+  const light = new Service()
+  const cached = [{ UUID: 'old', getService: () => light }]
+  const lamp = await setup(t, [null, {}, { address: 'invalid' }, { address: randomAddress() }], cached)
+  assert.throws(light.fields.On.get, /-70402/)
+  assert.throws(() => light.fields.On.set(true), /-70402/)
+  assert.equal(lamp.errors.length, 3)
+  assert.deepEqual(lamp.removed, [])
+  assert.equal(lamp.added.length, 1)
+  assert.equal(lamp.links.length, 1)
+})
+
+test('restores a renamed lamp once, keeps its pairing and removes stale lamps', async t => {
+  const address = randomAddress()
+  const first = await setup(t, [{ address }, { address: randomAddress() }])
+  assert.equal(first.added.length, 2)
+  const light = first.added[0].light
+  first.api.emit('shutdown')
+  assert.ok(first.links.every(link => link.closed))
+  t.mock.timers.reset()
+  const next = await setup(t, [{ address: address.toUpperCase(), name: 'Reading' }, { address }], first.added, first.directory)
+  assert.deepEqual(next.added, [])
+  assert.deepEqual(next.updated, [first.added[0]])
+  assert.equal(next.updated[0].displayName, 'Reading')
+  assert.equal(next.updated[0].light, light)
+  assert.deepEqual(next.removed, [first.added[1]])
+  assert.equal(next.links.length, 1)
+  assert.deepEqual(next.link.writes[0], first.links[0].writes[0])
+  next.link.notify(frame(0x63, 4))
+  next.link.notify(white)
+  assert.equal(next.fields.Brightness.get(), 95)
+})
+
+test('an empty list removes cached lamps and opens no connections', async t => {
+  const cached = [{ UUID: 'old', getService() {} }]
+  const result = await setup(t, [], cached)
+  assert.deepEqual(result.removed, cached)
+  assert.deepEqual(result.links, [])
 })
 
 test('off then on during a fade sends both commands before readback', async t => {

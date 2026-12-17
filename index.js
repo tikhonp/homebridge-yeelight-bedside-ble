@@ -17,33 +17,92 @@ function clientId(directory, serial) {
   return id
 }
 
-class Bedside {
+const plugin = 'homebridge-yeelight-bedside-ble'
+const platform = 'YeelightBedsideBLE'
+const initialState = { On: false, Brightness: 100, Hue: 0, Saturation: 0, ColorTemperature: 154 }
+
+class BedsidePlatform {
   constructor(log, config, api, Transport = BlueZ) {
-    this.address = String(config.address ?? '').trim().toUpperCase()
-    if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(this.address)) {
-      log.error('Enter the Bluetooth address for the bedside lamp')
-      return
+    this.hap = api.hap
+    this.cached = new Map()
+    const lamps = []
+    api.once('shutdown', () => {
+      for (const lamp of lamps) lamp.stop()
+    })
+    api.once('didFinishLaunching', () => {
+      if (!Array.isArray(config?.lamps)) return log.error('Set up the lamps in Homebridge UI')
+      const seen = new Set()
+      let invalid = false
+      for (const entry of config.lamps) {
+        const address = String(entry?.address ?? '').trim().toUpperCase()
+        if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(address)) {
+          invalid = true
+          log.error('Enter the Bluetooth address for the bedside lamp')
+          continue
+        }
+        if (seen.has(address)) continue
+        seen.add(address)
+        const uuid = api.hap.uuid.generate(platform + ':' + address)
+        const cached = this.cached.get(uuid)
+        this.cached.delete(uuid)
+        try {
+          const name = String(entry.name ?? '').trim() || 'Bedside Lamp'
+          const accessory = cached ?? new api.platformAccessory(name, uuid)
+          const lamp = new Bedside(log, api, accessory, name, address, Transport)
+          if (cached) api.updatePlatformAccessories([accessory])
+          else api.registerPlatformAccessories(plugin, platform, [accessory])
+          lamps.push(lamp)
+          lamp.connect()
+        } catch (error) {
+          log.error('Cannot start bedside lamp: %s', error.message)
+        }
+      }
+      // A typo in the config shouldn't remove a lamp from Apple Home.
+      if (!invalid && this.cached.size) {
+        try {
+          api.unregisterPlatformAccessories(plugin, platform, [...this.cached.values()])
+          this.cached.clear()
+        } catch (error) {
+          log.error('Cannot remove cached lamps: %s', error.message)
+        }
+      }
+    })
+  }
+
+  configureAccessory(accessory) {
+    this.cached.set(accessory.UUID, accessory)
+    // Reject commands until this lamp has a working connection.
+    const { Service, Characteristic, HapStatusError, HAPStatus } = this.hap
+    const light = accessory.getService(Service.Lightbulb)
+    if (!light) return
+    const offline = () => { throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE) }
+    for (const key of Object.keys(initialState)) {
+      light.getCharacteristic(Characteristic[key]).onGet(offline).onSet(offline)
     }
+  }
+}
+
+class Bedside {
+  constructor(log, api, accessory, name, address, Transport) {
+    this.address = address
     this.log = log
     this.Transport = Transport
     this.retry = 2000
-    const serial = this.address.replaceAll(':', '')
-    try {
-      this.id = clientId(api.user.storagePath(), serial)
-    } catch (error) {
-      log.error('Cannot load the bedside lamp pairing ID: %s', error.message)
-      return
-    }
+    const serial = address.replaceAll(':', '')
+    this.id = clientId(api.user.storagePath(), serial)
     const { Service, Characteristic: C, HapStatusError, HAPStatus } = api.hap
-    this.info = new Service.AccessoryInformation()
+    accessory.updateDisplayName?.(name)
+    accessory.getService(Service.AccessoryInformation)
+      .setCharacteristic(C.Name, name)
       .setCharacteristic(C.Manufacturer, 'Yeelight')
       .setCharacteristic(C.Model, 'Bedside Lamp BLE')
       .setCharacteristic(C.SerialNumber, serial)
-    this.light = new Service.Lightbulb(config.name)
-    this.state = { On: false, Brightness: 100, Hue: 0, Saturation: 0, ColorTemperature: 154 }
+    const light = accessory.getService(Service.Lightbulb) ?? accessory.addService(Service.Lightbulb, name)
+    light.setCharacteristic(C.Name, name)
+    this.state = { ...initialState }
     this.fields = {}
     for (const key of Object.keys(this.state)) {
-      this.fields[key] = this.light.getCharacteristic(C[key])
+      this.fields[key] = light.getCharacteristic(C[key])
         .onGet(() => {
           if (!this.ready) throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
           return this.state[key]
@@ -54,25 +113,28 @@ class Bedside {
           }
         })
     }
-    this.fields.ColorTemperature.setProps({ minValue: 154, maxValue: 500 })
-    api.once('didFinishLaunching', () => this.connect())
-    api.once('shutdown', () => {
-      this.stopped = true
-      clearTimeout(this.reconnect)
-      this.disconnect()
-    })
+    const temperature = this.fields.ColorTemperature
+    if (temperature.value < 154) temperature.updateValue(154)
+    temperature.setProps({ minValue: 154, maxValue: 500 })
   }
 
-  getServices() {
-    return this.light ? [this.info, this.light] : []
+  stop() {
+    this.stopped = true
+    clearTimeout(this.reconnect)
+    this.disconnect()
   }
 
   connect() {
     if (this.stopped) return
-    const link = new this.Transport(
-      bytes => { if (link === this.link) this.receive(bytes) },
-      error => { if (link === this.link) this.disconnect(error) }
-    )
+    let link
+    try {
+      link = new this.Transport(
+        bytes => { if (link === this.link) this.receive(bytes) },
+        error => { if (link === this.link) this.disconnect(error) }
+      )
+    } catch (error) {
+      return this.disconnect(error)
+    }
     this.link = link
     this.watch(30000, 'Lamp discovery or connection timed out')
     link.open(this.address).then(() => {
@@ -187,4 +249,4 @@ class Bedside {
   }
 }
 
-module.exports = api => api.registerAccessory('YeelightBedsideBLE', Bedside)
+module.exports = api => api.registerPlatform(platform, BedsidePlatform)
