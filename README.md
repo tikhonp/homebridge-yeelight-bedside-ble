@@ -1,0 +1,22 @@
+# Yeelight Bedside BLE
+
+Control the original Xiaomi Yeelight Bedside Lamp XMCTD01YL over Bluetooth. Power, brightness, color and white temperature work locally without Wi-Fi or a MiCloud account.
+
+Use Homebridge 2 on Linux with BlueZ running, Bluetooth enabled and access to the system D-Bus.
+
+1. Turn on the lamp and close the phone app. Run `bluetoothctl --timeout 15 scan le` on the Homebridge host. Copy the address next to `XMCTD_`.
+2. In Homebridge UI, open **Plugins**, search for `homebridge-yeelight-bedside-ble` and click **Install**.
+3. Open the plugin settings, enter the address and save. Restart Homebridge.
+4. When the light pulses, press the smaller **Mode** button once. Homebridge remembers the pairing.
+
+If the plugin does not appear in search, run `npm install -g https://github.com/tikhonp/homebridge-yeelight-bedside-ble/archive/refs/heads/main.tar.gz` with the npm that Homebridge uses.
+
+For manual setup, add this entry to `accessories` and replace the address.
+
+```json
+{
+  "accessory": "YeelightBedsideBLE",
+  "name": "Bedside Lamp",
+  "address": "XX:XX:XX:XX:XX:XX"
+}
+```
