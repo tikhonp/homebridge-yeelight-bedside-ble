@@ -1,5 +1,7 @@
 # Yeelight Bedside BLE
 
+[![verified-by-homebridge](https://img.shields.io/badge/_-verified-blueviolet?color=%23491F59&style=flat&logoColor=%23FFFFFF&logo=homebridge)](https://github.com/homebridge/homebridge/wiki/Verified-Plugins)
+
 Control the original Xiaomi Yeelight Bedside Lamp XMCTD01YL over Bluetooth. Power, brightness, color and white temperature work locally without Wi-Fi or a MiCloud account.
 
 Use Homebridge 2 on Linux with BlueZ running, Bluetooth enabled and access to the system D-Bus.
